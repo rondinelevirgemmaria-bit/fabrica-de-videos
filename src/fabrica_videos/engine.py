@@ -9,14 +9,14 @@ render deformado de 16/12: validar antes, animar depois.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Protocol
 
 DEFAULT_FRAMES = 65
 KERNEL_PREFIX = "fabrica-"
 
 
-class ModelType(str, Enum):
+class ModelType(StrEnum):
     """Motores que rodam dentro do kernel, um por vez (fila única)."""
 
     FLUX_IMG2IMG = "flux_img2img"  # keyframe a partir da imagem-base oficial
