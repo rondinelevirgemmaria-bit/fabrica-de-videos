@@ -1,0 +1,12 @@
+{
+  "id": "SEU_USUARIO/fabrica-de-videos-exemplo",
+  "title": "fabrica-de-videos-exemplo",
+  "code_file": "kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "kernel_sources": []
+}

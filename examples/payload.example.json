@@ -1,0 +1,10 @@
+{
+  "job_id": "exemplo-001",
+  "owner": "agente-principal",
+  "type": "video",
+  "parts": [
+    {"prompt_movimento": "personagem sorri e acena, camera fixa", "frames": 65, "fps": 16}
+  ],
+  "resolution": [480, 832],
+  "checkpoint_por_parte": true
+}

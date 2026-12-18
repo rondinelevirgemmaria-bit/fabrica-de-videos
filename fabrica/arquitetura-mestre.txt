@@ -1,0 +1,285 @@
+﻿Arquitetura Mestre: Fabrica Autonoma de Video (Meta Muse + Kaggle GPU T4 x2)
+Documento de especificacao tecnica ponta a ponta unificando orquestracao externa (Equipe Meta Muse), barramento de estado e memoria persistente (Google Drive), persistencia sem redownload no Kaggle, equipe multi-agente interna em Dual-GPU, triagem automatica de lacunas, controle de qualidade, sincronia labial seletiva e montagem sincronizada por audio.
+1. Visao Geral e Principios de Engenharia
+A arquitetura resolve o maior gargalo da producao automatizada de videos com IA (fragmentacao de ferramentas, estouro de VRAM, perda de contexto entre sessoes e desalinhamento entre fala e imagem) atraves de cinco principios rigidos:
+
+
+* Separacao entre Cerebro Externo, Barramento e Musculo: A equipe no Meta Muse atua como Agencia (planejamento, briefing e validacao); o Google Drive atua como Fonte Unica da Verdade (fila, memoria e checkpoints); o Kaggle GPU T4 x2 atua como Produtora de Campo autonoma.
+* Audio como Relogio Mestre: A narracao e as falas sao sintetizadas antes do video. A duracao real medida em milissegundos determina matematicamente o numero de takes e frames de cada cena.
+* Isolamento de VRAM em Dual-GPU (T4 x2): A placa cuda:0 executa um unico motor gerador pesado por onda (com limpeza explicita de memoria entre ondas), enquanto a placa cuda:1 hospeda um unico VLM leve quantizado (4-bit) operando a equipe interna por Troca de Papeis (Role-Switching).
+* Comunicacao Deterministica e Tipada: Nenhuma decisao critica depende de texto livre. Todas as ordens, avaliacoes e memorias seguem contratos JSON validados por Pydantic, conduzidos por uma maquina de estados em Python.
+* Sobrevivencia a Quedas e Computacao Calma: O sistema sobrevive ao limite de 12 horas do Kaggle com checkpoints incrementais por cena, hidratacao preguicosa (Lazy Pull) e notificacao unica ao final ou em pontos de aprovacao humana.
+2. Fluxo Completo de Ponta a Ponta
+Fluxo logico da operacao do pedido ate o video final:
+
+
+* ETAPA 1 - ENTRADA (Voce + Equipe Meta Muse): Voce envia o briefing (e imagens/vozes base, se houver) para a equipe do Meta Muse. Os agentes do Muse estruturam o pedido em job_manifest.json (ou enviam briefing parcial + pasta assets/) para /01_FILA/{job_id}/ no Google Drive e acionam o Kaggle (Modo A: API Push headless; ou Modo B: FastAPI + Tunel Cloudflare).
+* ETAPA 2 - BOOT, TRAVA E HIDRATACAO (Kaggle CPU): O Kaggle monta instantaneamente os pesos e bibliotecas salvos nos Datasets privados (/kaggle/input/), autentica no Google Drive via Service Account (Kaggle Secrets), adquire a trava session_lock.json com heartbeat e carrega a memoria permanente (studio_brain.json) + memoria episodica do trabalho (job_memory.json) via Lazy Pull.
+* ETAPA 3 - TRIAGEM DE LACUNAS (gap_analyzer.py + Produtor na cuda:1): O sistema inspeciona o que chegou no pedido versus o que falta para produzir o video (roteiro em cenas, fichas visuais, imagens de referencia, keyframes, vozes) e gera plano_lacunas.json. Se chegou apenas um pedido textual ou incompleto, a equipe interna assume e preenche as lacunas automaticamente.
+* ETAPA 4 - EXECUCAO POR ONDAS (cuda:0 = Motores | cuda:1 = Equipe Interna):
+   * Onda 1 (cuda:0): Motor TTS sintetiza todas as falas em .wav normalizadas (-14 LUFS) e descarrega a VRAM.
+   * Onda 2 (CPU): Relogio Mestre (ffprobe) mede cada .wav e calcula o plano exato de takes em timeline_plan.json.
+   * Onda 3 (cuda:0 + cuda:1): Gera keyframes faltantes (FLUX.1-schnell FP8 ou SDXL + IP-Adapter/PuLID) respeitando a ancora facial. Pausa opcional para aprovacao em 1 clique. Descarrega o motor de imagem.
+   * Onda 4 (cuda:0 + cuda:1 em paralelo): Motor de Video (LTX-Video ou Wan quantizado) gera os takes com encadeamento do frame mais nitido (Variancia de Laplaciano) enquanto a equipe interna (Produtor, Continuidade, Diretor Tecnico e Critico Visual) avalia, corrige parametros e aprova ou refaz ate o teto de 3 tentativas. A cada take aprovado, sobe para o Drive e atualiza job_memory.json. Descarrega o motor de video.
+   * Onda 5 (cuda:0): Lip-Sync seletivo (LatentSync/MuseTalk para realista ou Rhubarb para 2D) executado exclusivamente em cenas marcadas como fala_em_cena (precisa_lipsync = true). Descarrega o motor.
+   * Onda 6 (CPU - FFmpeg): Montagem final com micro-ajuste de tempo (0.92x a 1.08x), transicoes, ducking automatico de trilha sonora (-12 dB durante falas) e exportacao de video_final.mp4 + relatorio_execucao.json.
+* ETAPA 5 - ENCERRAMENTO LIMPO E RETROALIMENTACAO: Promove aprendizados tecnicos recorrentes para studio_brain.json, grava post_mortem_producao.json em /05_FINAL/{job_id}/ (para o Meta Muse ler no proximo projeto), libera session_lock.json, dispara 1 unico aviso via webhook e encerra a maquina Kaggle para economizar cota de GPU.
+3. Estrutura de Pastas no Google Drive (Fonte da Verdade)
+Crie uma pasta raiz (ex.: Fabrica_Video_Autonoma) compartilhada com o e-mail da Service Account do Google Cloud como Editor:
+
+
+Pasta no Drive
+	Funcao
+	Arquivos Principais
+	/00_CONTROLE/
+	Estado da infraestrutura e locks
+	kaggle_endpoint.json, session_lock.json
+	/00_MEMORIA_STUDIO/
+	Memoria permanente da produtora (todos os videos)
+	studio_brain.json, vozes_padrao_catalogo.json
+	/01_FILA/{job_id}/
+	Pedidos de entrada e memoria viva do trabalho
+	job_manifest.json, plano_lacunas.json, timeline_plan.json, assets/, memory/job_memory.json, memory/archive_log.jsonl
+	/02_AUDIO/{job_id}/
+	Falas sintetizadas e normalizadas
+	c01.wav, c02.wav, ...
+	/03_KEYFRAMES/{job_id}/
+	Imagens base e keyframes gerados ou aprovados
+	c01_keyframe.png, contact_sheet.jpg
+	/04_TAKES_APROVADOS/{job_id}/
+	Clipes aprovados, com lip-sync e ultimos frames
+	c01_t1.mp4, c01_t1_last_frame.png
+	/05_FINAL/{job_id}/
+	Entrega consolidada e aprendizado para o Muse
+	video_final.mp4, relatorio_execucao.json, post_mortem_producao.json
+	/99_ERROS/{job_id}/
+	Dead-Letter Queue (takes reprovados 3x)
+	melhor_tentativa.mp4, rca_log.json
+	4. Persistencia no Kaggle (Zero Redownload) e Modos de Acionamento
+Como /kaggle/working e apagado ao encerrar a sessao, toda a base pesada fica salva permanentemente em tres camadas:
+
+
+Camada
+	Local no Kaggle
+	Conteudo
+	Tempo de Carga
+	1. Pesos dos Modelos
+	Kaggle Dataset Privado (video-factory-weights)
+	TTS (Qwen3-TTS/Chatterbox), Imagem (FLUX.1-schnell FP8 ou SDXL + FaceID/PuLID), Video (LTX-Video / Wan GGUF), Cerebro VLM (Qwen2.5-VL-7B 4-bit), Lip-Sync (LatentSync/MuseTalk)
+	0 segundos (montado em /kaggle/input/video-factory-weights/)
+	2. Bibliotecas Python
+	Kaggle Dataset Privado (video-factory-wheels)
+	Pacotes .whl baixados uma unica vez para o Python/CUDA do Kaggle
+	~45 segundos (pip install --no-index --find-links=...)
+	3. Codigo e Notebook
+	Notebook Kaggle Versionado (Quick Save)
+	Orquestrador + modulos Python (ou pull rapido de repositorio Git privado) vinculado aos 2 Datasets
+	Imediato
+	Autenticacao Sem Clique (Kaggle Secrets)
+Armazene em Add-ons > Secrets no notebook do Kaggle:
+
+
+* GDRIVE_SERVICE_ACCOUNT_B64: JSON da Service Account codificado em Base64.
+* WORKER_API_TOKEN: Token Bearer para proteger a API FastAPI no Modo Servidor.
+* WEBHOOK_NOTIFY_URL: URL do bot (Telegram, Apps Script ou chat da equipe) para aviso final.
+Dois Modos de Acionamento pelo Meta Muse
+* Modo A - Batch Sob Demanda via Kaggle API (Padrao de Producao): O Muse sobe o job em /01_FILA/{job_id}/ e dispara kaggle kernels push (ou chamada REST na API do Kaggle com kaggle.json). A maquina roda em modo headless, processa a fila e desliga sozinha ao concluir (zero desperdicio da cota de 30h semanais).
+* Modo B - Servidor Interativo (FastAPI + Cloudflare Tunnel): O notebook inicia com MODE="SERVER", sobe FastAPI na porta 8000, abre tunel cloudflared e grava a URL publica e status ONLINE em /00_CONTROLE/kaggle_endpoint.json.
+Endpoints da API FastAPI (Modo B)
+Todas as rotas exigem cabecalho Authorization: Bearer <WORKER_API_TOKEN>:
+
+
+* GET /v1/health: Retorna status das GPUs (cuda:0 e cuda:1), VRAM livre, fila e tempo restante da sessao.
+* POST /v1/jobs: Valida job_manifest.json via Pydantic e enfileira execucao em background.
+* POST /v1/jobs/{id}/assets: Upload direto de imagens base ou amostras de voz (multipart/form-data).
+* GET /v1/jobs/{id}/status: Retorna maquina de estados por cena e percentual concluido.
+* POST /v1/jobs/{id}/approve: Libera checkpoint opcional de keyframes ou solicita regeracao de cenas especificas.
+* POST /v1/system/shutdown: Faz flush da memoria no Drive, libera lock e encerra o kernel com seguranca.
+5. Contrato de Dados e Triagem de Lacunas
+Contrato de Entrada (job_manifest.json)
+O pedido aceita tres niveis de completude: COMPLETO (roteiro + imagens prontas), PARCIAL (roteiro + algumas referencias) ou SO_BRIEFING (apenas ideia e estilo). Estrutura padrao:
+
+
+{
+  "job_id": "20261215_ep01_cena_porto",
+  "modo_execucao": "AUTONOMO",
+  "pausar_pos_keyframes": false,
+  "max_gpu_minutes": 90,
+  "resolucao": { "largura": 768, "altura": 448, "fps": 24 },
+  "duracao_max_take_seg": 4.5,
+  "estilo_global": "cinematic film grain, 35mm lens, dramatic rim lighting, high detail",
+  "prompt_negativo_global": "blurry, deformed face, extra limbs, melting objects, watermark",
+  "briefing_bruto": null,
+  "trilha_sonora": {
+    "arquivo_asset": "assets/trilha_suspense.mp3",
+    "volume_db": -16,
+    "ducking_fala_db": -12
+  },
+  "elenco": {
+    "narrador": {
+      "voz_ref": "assets/vozes/narrador_grave.wav",
+      "imagem_ref_rosto": null,
+      "ficha_visual": null
+    },
+    "carlos": {
+      "voz_ref": "assets/vozes/carlos.wav",
+      "imagem_ref_rosto": "assets/refs/carlos_base.png",
+      "ficha_visual": "38yo Brazilian man, short dark hair, scarred eyebrow, worn brown leather jacket"
+    }
+  },
+  "cenas": [
+    {
+      "cena_id": "c01",
+      "tipo": "narracao_off",
+      "falante": "narrador",
+      "texto_fala": "O nevoeiro engoliu o cais antes mesmo do primeiro alarme tocar.",
+      "emocao_voz": "grave, lento, tenso",
+      "imagem_base_cena": "assets/cenas/porto_inicial.png",
+      "usar_ref_personagem": null,
+      "prompt_keyframe": null,
+      "prompt_movimento": "Slow cinematic drone push-in over foggy docks at dawn, water ripples",
+      "precisa_lipsync": false,
+      "continuar_cena_anterior": false,
+      "transicao_saida": "cut"
+    },
+    {
+      "cena_id": "c02",
+      "tipo": "fala_em_cena",
+      "falante": "carlos",
+      "texto_fala": "Fecha o portao agora, eles ja acharam a gente!",
+      "emocao_voz": "urgente, ofegante",
+      "imagem_base_cena": null,
+      "usar_ref_personagem": "carlos",
+      "prompt_keyframe": "Medium close-up of [carlos] turning toward camera inside dark warehouse",
+      "prompt_movimento": "Slight handheld shake, natural head movement while speaking",
+      "precisa_lipsync": true,
+      "continuar_cena_anterior": false,
+      "transicao_saida": "cut"
+    }
+  ]
+}
+Motor de Triagem de Lacunas (gap_analyzer.py)
+Antes de carregar qualquer modelo de renderizacao, o gap_analyzer.py verifica os arquivos presentes e classifica o que falta gerar internamente, gravando plano_lacunas.json:
+
+
+* Falta roteiro em cenas (cenas vazio e briefing_bruto preenchido): Produtor e Diretor quebram o briefing em cenas JSON tipadas (narracao_off, fala_em_cena, respiro_acao).
+* Falta imagem base da cena (imagem_base_cena nulo e continuar_cena_anterior falso): Enfileira a cena na Onda 3 usando ficha_visual + imagem_ref_rosto como ancora facial.
+* Cena pede continuidade (continuar_cena_anterior verdadeiro): Vincula o Frame 0 ao melhor frame nitido extraido da cena anterior.
+* Falta voz de referencia: Atribui voz padrao do catalogo em studio_brain.json e no Dataset local.
+6. Equipe Interna no Kaggle (Role-Switching na cuda:1)
+Em vez de carregar multiplos LLMs, o script internal_crew.py carrega uma unica instancia de VLM quantizado (4-bit, ~5 GB) na cuda:1 e alterna quatro papeis via System Prompt + fatia enxuta de memoria (custo de troca: 0 ms):
+
+
+Papel
+	Responsabilidade
+	Entradas / Saidas (JSON Pydantic)
+	1. Produtor de Linha
+	Triagem de lacunas, controle de fila, limite de tentativas/tempo, compactacao de memoria e post-mortem final
+	Le job_manifest, studio_brain e job_memory; emite ordens de estado (AVANCAR, REFAZER, DLQ)
+	2. Supervisor de Continuidade
+	Inspeciona o ultimo frame aprovado para travar roupa, iluminacao, cenario e direcao do olhar
+	Le frame aprovado anterior; atualiza estado_visual_atual no Quadro Negro
+	3. Diretor Tecnico
+	Traduz a cena em parametros exatos para a cuda:0 (prompt em ingles, negativo, CFG, steps, motion_strength) aplicando licoes da sessao
+	Le cena + estado_visual_atual + licoes_aprendidas + feedback do Critico; emite ordem de geracao
+	4. Critico Visual (Juiz)
+	Avalia 4 frames equidistantes do clipe gerado em fisica, identidade e aderencia ao prompt; separa o que ficou bom do que falhou
+	Le 4 frames + prompt alvo; emite nota (0-10), aprovado (bool), o_que_ficou_bom, o_que_falhou e ajuste_recomendado
+	Regras de Conversa e Adaptacao (Antiloop)
+* O roteador em Python controla 100% dos turnos: Produtor -> Continuidade -> Diretor -> Motor (cuda:0) -> Critico (cuda:1).
+* Aprovacao deterministica: media maior ou igual a 7.0 e score_fisica maior ou igual a 6.0.
+* Se reprovado e tentativa menor que 3: somente o Diretor recebe o feedback do Critico, preserva o que ficou bom, aplica ajuste cirurgico (ex.: reduz motion_strength em 0.15, troca seed, adiciona defeito ao prompt negativo) e reenvia a cuda:0.
+* Se um aprendizado for recorrente (promover_a_licao_global = true), o ajuste e salvo imediatamente na memoria e ja nasce aplicado nas cenas seguintes.
+* Teto de 3 tentativas: na terceira reprovacao, aciona a Dead-Letter Queue (escolhe o melhor take dos 3 para manter a edicao integra, salva copia e rca_log.json em /99_ERROS/ como REVISAO_HUMANA e avanca).
+7. Sistema de Memoria Persistente em 3 Camadas
+Para suportar trabalhos longos atraves de multiplas sessoes do Kaggle sem perder contexto nem estourar a janela de tokens da cuda:1:
+
+
+* Memoria Permanente da Produtora (/00_MEMORIA_STUDIO/studio_brain.json): Atravessa todos os projetos. Guarda regras tecnicas provadas por modelo (ex.: LTX-Video em dialogo manter plano medio frontal/3-4 e motion_strength menor ou igual a 0.45; FLUX.1-schnell usar 4 steps) e presets aprovados.
+* Memoria Episodica do Trabalho (/01_FILA/{job_id}/memory/job_memory.json): Acompanha um projeto do inicio ao fim entre varias sessoes. Contem:
+   * resumo_executivo_atual (panorama curto do que ja foi feito e o que vem a seguir)
+   * ancoras_visuais_travadas (refs e seeds que funcionaram para cada personagem)
+   * o_que_deu_certo (lista de configuracoes aprovadas neste trabalho)
+   * o_que_deu_errado_e_evitar (armadilhas detectadas neste trabalho)
+   * fila_cenas (concluidas, em_andamento, pendentes, revisao_humana_dlq)
+   * ponteiro_retomada (proxima_onda, proxima_cena, proximo_take, arquivo_ultimo_frame_drive)
+* Cofre de Artefatos com Hidratacao Preguicosa (Lazy Pull): Ao abrir nova sessao para continuar um trabalho longo, o Kaggle baixa apenas studio_brain.json, job_memory.json, os metadados do job e o unico arquivo de ultimo frame necessario para continuar. Videos ja aprovados permanecem no Drive sem serem rebaixados.
+Compactacao, Escrita Atomica e Sobrevivencia (Watchdog 11h15m)
+* Checkpoint Incremental Atomico: A cada cena ou take aprovado, memory_manager.py salva backup (.bak) no Drive antes de sobrescrever job_memory.json, evitando corrupcao em queda abrupta.
+* Compactacao Automatica (Rolling Summary): Sempre que o_que_deu_certo ou o_que_deu_errado_e_evitar ultrapassar 15 itens, o Produtor consolida em 5 a 8 regras objetivas e move o historico bruto para archive_log.jsonl, mantendo o contexto da cuda:1 abaixo de 1.500 tokens.
+* Watchdog de 11h15m + SIGTERM/atexit: Monitora continuamente o tempo de sessao. Ao atingir 11h15m (ou receber sinal de encerramento), finaliza o take corrente, promove licoes universais para studio_brain.json, sobe todos os arquivos e memorias pendentes ao Drive, marca status PAUSADO_LIMITE_12H, libera session_lock.json e encerra limpo.
+8. Detalhamento Tecnico das 6 Ondas de Execucao
+Onda
+	Hardware
+	Motor / Ferramenta
+	Logica Deterministica e Limpeza
+	Onda 1: Vozes
+	cuda:0
+	Qwen3-TTS ou Chatterbox
+	Sintetiza cada cena com texto_fala, normaliza para -14 LUFS, verifica ausencia de silencio total e sobe em /02_AUDIO/. Limpa VRAM ao terminar.
+	Onda 2: Relogio Mestre
+	CPU
+	Python + ffprobe
+	Mede duracao exata D de cada .wav (ou usa duracao_fixa_seg em respiro_acao). Calcula numero de takes: N = teto(D / duracao_max_take_seg). Grava timeline_plan.json.
+	Onda 3: Keyframes
+	cuda:0 + cuda:1
+	FLUX.1-schnell (FP8) ou SDXL + FaceID/PuLID
+	Gera apenas cenas sem imagem_base_cena e sem continuar_cena_anterior. Critico valida rosto/enquadramento. Gera contact_sheet.jpg se pausar_pos_keyframes = true. Limpa VRAM.
+	Onda 4: Video + Juiz
+	cuda:0 (Video) + cuda:1 (Equipe)
+	LTX-Video ou Wan quantizado + VLM 4-bit
+	Frame 0 vem do keyframe ou do frame com maior Variancia de Laplaciano entre os ultimos 10 frames do take anterior (OpenCV). Loop de qualidade ate 3x + checkpoint no Drive por take. Limpa cuda:0.
+	Onda 5: Lip-Sync
+	cuda:0
+	LatentSync / MuseTalk (realista) ou Rhubarb (2D)
+	Executa somente onde precisa_lipsync = true. Recorta audio exato do sub-take, aplica sincronia na regiao facial e atualiza take em /04_TAKES_APROVADOS/. Limpa VRAM.
+	Onda 6: Montagem
+	CPU
+	Python + FFmpeg
+	Aplica ajuste setpts limitado entre 0.92x e 1.08x para cravar video no milissegundo do audio, aplica transicoes, faz ducking na trilha sonora (sidechaincompress -12 dB), gera video_final.mp4, relatorio_execucao.json e post_mortem_producao.json.
+	9. Blindagem AIOps (Matriz de Riscos e Contramedidas)
+Risco Operacional
+	Contramedida Tecnica
+	Queda da sessao Kaggle (12h ou rede)
+	Checkpoint incremental no Drive por take + Watchdog 11h15m + Lazy Pull na retomada.
+	Duas sessoes abrirem o mesmo job
+	Trava session_lock.json no Drive com heartbeat a cada 5 min (bloqueia se ativo ha menos de 10 min).
+	Disparo duplicado do mesmo pedido
+	Chave de idempotencia job_id + hash(cena_id + take_idx); arquivos ja aprovados no Drive sao pulados.
+	Loop infinito queimando cota de 30h
+	Teto de 3 tentativas por take + teto global max_gpu_minutes no manifest + DLQ automatica.
+	Estouro de VRAM na T4 (OOM)
+	Execucao por ondas isoladas na cuda:0 com del pipe + gc.collect() + torch.cuda.empty_cache(); VLM 4-bit isolado na cuda:1.
+	JSON malformado vindo do Meta Muse
+	Validacao Pydantic na Onda 0 antes de carregar qualquer modelo na GPU; erro estruturado devolvido em segundos.
+	Estouro de contexto em videos longos
+	Memoria em 3 camadas + compactacao Rolling Summary acima de 15 registros.
+	Spam de notificacoes (Calm Tech)
+	Zero alertas por take; apenas 1 alerta em pausa de keyframe e 1 alerta final consolidado.
+	10. Mapa de Arquivos do Repositorio (8 Modulos)
+* schemas.py: Modelos Pydantic de todos os contratos (job_manifest, plano_lacunas, timeline_plan, job_memory, studio_brain, mensagens dos agentes e post_mortem).
+* drive_bus.py: Cliente Google Drive via Service Account (autenticacao por Kaggle Secret, upload/download atomico com backup .bak, Lazy Pull e gerenciamento de session_lock.json com heartbeat).
+* memory_manager.py: Hidratacao no boot, checkpoint incremental por cena, compactacao Rolling Summary, promocao de licoes para studio_brain.json e handlers de Watchdog (11h15m), SIGTERM e atexit.
+* gap_analyzer.py: Inspecao deterministica de assets + triagem com Produtor para gerar plano_lacunas.json quando o pedido vier parcial ou apenas em texto.
+* internal_crew.py: Carregamento unico do VLM 4-bit na cuda:1 com Role-Switching (Produtor, Continuidade, Diretor, Critico), enforced JSON output e maquina de estados deterministica.
+* stages/stage_tts_clock.py: Onda 1 (TTS + normalizacao -14 LUFS) e Onda 2 (Relogio Mestre ffprobe).
+* stages/stage_visual_video.py: Onda 3 (Keyframes), Onda 4 (Video na cuda:0 + extrator Laplaciano OpenCV + loop com internal_crew na cuda:1 + DLQ) e Onda 5 (Lip-Sync seletivo).
+* stages/stage_assembly.py e kaggle_entrypoint.py: Onda 6 (FFmpeg sync + ducking + relatorios + webhook), servidor FastAPI + Cloudflare Tunnel (Modo B), execucao headless (Modo A) e script auxiliar build_kaggle_datasets.py para empacotar pesos e wheels.
+11. Prompt Consolidado para Implementacao e Refinamento (Carbon / Agentes)
+Instrucao pronta para entregar ao Carbon ou a equipe de desenvolvimento transformar este blueprint em codigo-fonte executavel:
+
+
+Atue como engenheiro senior de MLOps e sistemas multi-agentes. Implemente o repositorio completo da Fabrica Autonoma de Video (Meta Muse -> Google Drive Service Account -> Kaggle GPU T4 x2) seguindo exatamente a arquitetura deste documento nos 8 modulos definidos na Secao 10, mais o script auxiliar build_kaggle_datasets.py.
+
+
+Requisitos obrigatorios de implementacao:
+
+
+* Contratos rigidos em Pydantic (schemas.py) cobrindo job_manifest, plano_lacunas, timeline_plan, job_memory, studio_brain, mensagens internas da equipe e post_mortem_producao.
+* Persistencia Kaggle sem redownload: build_kaggle_datasets.py deve empacotar pesos quantizados e pacotes .whl compativeis em Datasets privados montados em /kaggle/input/.
+* Barramento Google Drive resiliente (drive_bus.py): autenticacao headless por Service Account via Kaggle Secret (GDRIVE_SERVICE_ACCOUNT_B64), lock de concorrencia (session_lock.json com heartbeat de 5 min), escrita atomica com .bak e hidratacao Lazy Pull.
+* Triagem de lacunas (gap_analyzer.py): detectar pedidos completos, parciais ou apenas briefing textual e planejar geracao interna de roteiro em cenas, keyframes e vozes faltantes.
+* Equipe interna na cuda:1 (internal_crew.py): 1 unico VLM 4-bit residente operando por Role-Switching (ProdutorDeLinha, SupervisorDeContinuidade, DiretorTecnico, CriticoVisual) com roteamento 100% deterministico em Python, teto de 3 tentativas por take e fallback para Dead-Letter Queue (/99_ERROS/).
+* Memoria em 3 camadas (memory_manager.py): hidratacao no boot, checkpoint incremental no Drive apos cada cena/take aprovado, compactacao Rolling Summary acima de 15 registros, promocao de aprendizados para studio_brain.json e Watchdog de 11h15m + handlers SIGTERM/atexit com flush limpo.
+* Pipeline de 6 ondas com isolamento de VRAM: limpar cuda:0 explicitamente entre ondas (del pipe, gc.collect, torch.cuda.empty_cache), usar audio como Relogio Mestre (ffprobe), extrair frame mais nitido via Variancia de Laplaciano (OpenCV) para continuidade, aplicar Lip-Sync apenas quando precisa_lipsync for true e finalizar via FFmpeg com setpts limitado (0.92x-1.08x) e ducking de trilha (-12 dB).
+* Suportar MODE="BATCH" (Kaggle API headless) e MODE="SERVER" (FastAPI protegido por Bearer Token + Cloudflare Tunnel publicando URL em /00_CONTROLE/kaggle_endpoint.json).

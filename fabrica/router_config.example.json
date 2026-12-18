@@ -1,0 +1,211 @@
+{
+  "ledger_path": "/kaggle/working/state/llm_quota_ledger.json",
+  "checkpoint_path": "/kaggle/working/state/llm_checkpoints.json",
+  "gemma_default_model": "gemma-4-31b-it",
+  "gemma_daily_limit": 15000,
+  "local_default_model": "local/resident-fallback",
+  "preload_local_on_init": true,
+  "default_cooldown_seconds": 60.0,
+  "key_auth_cooldown_seconds": 300.0,
+  "circuit_breaker_failure_threshold": 3,
+  "circuit_breaker_reset_seconds": 60.0,
+  "reservation_ttl_seconds": 300.0,
+  "http_timeout_seconds": 45.0,
+  "credentials": [
+    {
+      "key_id": "groq_label_1",
+      "provider": "groq",
+      "secret_name": "GROQ_API_KEY_1",
+      "org_id": "org_fabrica_mimo_01",
+      "enabled": true,
+      "weight": 1.0,
+      "third_party": false,
+      "exception_documented": false
+    },
+    {
+      "key_id": "groq_label_2",
+      "provider": "groq",
+      "secret_name": "GROQ_API_KEY_2",
+      "org_id": "org_fabrica_mimo_01",
+      "enabled": true,
+      "weight": 1.0,
+      "third_party": false,
+      "exception_documented": false
+    },
+    {
+      "key_id": "groq_label_3",
+      "provider": "groq",
+      "secret_name": "GROQ_API_KEY_3",
+      "org_id": "org_fabrica_mimo_01",
+      "enabled": true,
+      "weight": 1.0,
+      "third_party": false,
+      "exception_documented": false
+    },
+    {
+      "key_id": "groq_label_4",
+      "provider": "groq",
+      "secret_name": "GROQ_API_KEY_4",
+      "org_id": "org_fabrica_mimo_01",
+      "enabled": true,
+      "weight": 1.0,
+      "third_party": false,
+      "exception_documented": false
+    },
+    {
+      "key_id": "gemini_gemma_fallback",
+      "provider": "gemini",
+      "secret_name": "GEMINI_API_KEY",
+      "org_id": "gcp_project_fabrica_video",
+      "enabled": true,
+      "weight": 1.0,
+      "third_party": false
+    }
+  ],
+  "groq_models": [
+    {
+      "name": "openai/gpt-oss-120b",
+      "provider": "groq",
+      "modality": "text",
+      "json_mode_policy": "strict",
+      "preview": false,
+      "enabled": true,
+      "limits": {
+        "rpd": 100,
+        "rpm": 10,
+        "tpm": 8000,
+        "tpd": 200000
+      }
+    },
+    {
+      "name": "openai/gpt-oss-20b",
+      "provider": "groq",
+      "modality": "text",
+      "json_mode_policy": "strict",
+      "preview": false,
+      "enabled": true,
+      "limits": {
+        "rpd": 100,
+        "rpm": 10,
+        "tpm": 8000,
+        "tpd": 200000
+      }
+    },
+    {
+      "name": "qwen/qwen3.8-27b",
+      "provider": "groq",
+      "modality": "vision",
+      "json_mode_policy": "best_effort",
+      "preview": true,
+      "enabled": true,
+      "limits": {
+        "rpd": 100,
+        "rpm": 10,
+        "tpm": 8000,
+        "tpd": 200000
+      }
+    }
+  ],
+  "vision_policy": {
+    "tokens_per_image": 2048,
+    "provider_max_images": 3,
+    "policy_max_images": 1,
+    "contact_sheet_only": true
+  },
+  "groq_audio_models": [
+    {
+      "name": "whisper-large-v3-turbo",
+      "role": "asr_default",
+      "provider": "groq",
+      "enabled": true,
+      "limits": {
+        "rpd": 2000,
+        "rpm": 20,
+        "ash": 7200,
+        "asd": 28800
+      },
+      "notes": "ASR padrao (upload binario fora do escopo do chat router; limites ASH/ASD registrados)."
+    },
+    {
+      "name": "whisper-large-v3",
+      "role": "asr_qc",
+      "provider": "groq",
+      "enabled": true,
+      "limits": {
+        "rpd": 2000,
+        "rpm": 20,
+        "ash": 7200,
+        "asd": 28800
+      },
+      "notes": "ASR QC/auditoria de transcricao com limites ASH/ASD registrados."
+    }
+  ],
+  "tts_policy": {
+    "orpheus_models": [
+      "canopylabs/orpheus-v1-english",
+      "canopylabs/orpheus-arabic-saudi"
+    ],
+    "supported_languages": [
+      "en",
+      "ar"
+    ],
+    "excluded_languages": [
+      "pt",
+      "pt-br"
+    ],
+    "pt_enabled": false
+  },
+  "gemini_models": [
+    {
+      "name": "gemma-4-31b-it",
+      "provider": "gemini",
+      "modality": "text",
+      "enabled": true,
+      "limits": {
+        "rpd": 15000
+      }
+    }
+  ],
+  "local_models": [
+    {
+      "name": "local/resident-fallback",
+      "provider": "local",
+      "modality": "text",
+      "enabled": true
+    },
+    {
+      "name": "local/resident-vision-fallback",
+      "provider": "local",
+      "modality": "vision",
+      "enabled": true
+    }
+  ],
+  "task_routes": {
+    "strong": [
+      "openai/gpt-oss-120b",
+      "qwen/qwen3.8-27b",
+      "openai/gpt-oss-20b"
+    ],
+    "light": [
+      "openai/gpt-oss-20b",
+      "qwen/qwen3.8-27b",
+      "openai/gpt-oss-120b"
+    ],
+    "vision": [
+      "qwen/qwen3.8-27b"
+    ]
+  },
+  "task_role_aliases": {
+    "produtor": "strong",
+    "roteiro": "strong",
+    "auditoria": "strong",
+    "diretor": "light",
+    "continuidade": "light",
+    "json_strict": "light",
+    "memoria": "light",
+    "vision_critical": "vision",
+    "contact_sheet": "vision",
+    "asr": "asr",
+    "asr_qc": "asr_qc"
+  }
+}
